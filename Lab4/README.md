@@ -1,6 +1,6 @@
 # Lab 4: Encoder–Decoder và Attention cho dịch máy
 
-- `baocao/baocao.pdf`: báo cáo (mã nguồn LaTeX ở `baocao/baocao.tex`, hình ở `baocao/figures/`).
+- `baocao/baocao.pdf`: báo cáo.
 - `Lab4_BaiLam.ipynb`: notebook bài làm đã chạy, giữ nguyên output.
 
 Ba mô hình dịch Anh → Việt trên small-PhoMT, encoder và decoder mỗi bên 3 lớp LSTM, hidden size 256, tối ưu bằng Adam, đánh giá bằng ROUGE-L:

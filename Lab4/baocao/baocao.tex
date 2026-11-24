@@ -1,0 +1,277 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T5]{fontenc}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{amsmath}
+\usepackage{float}
+\usepackage{setspace}
+\usepackage{url}
+\setstretch{1.15}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\renewcommand{\tablename}{Bảng}
+\renewcommand{\figurename}{Hình}
+
+\begin{document}
+
+\begin{center}
+{\large TRƯỜNG ĐẠI HỌC CÔNG NGHỆ THÔNG TIN -- ĐHQG-HCM}\\[4pt]
+{\large DS201 -- Deep Learning trong Khoa học Dữ liệu}\\[10pt]
+{\Large \textbf{BÁO CÁO LAB 4: ENCODER--DECODER VÀ ATTENTION CHO DỊCH MÁY}}\\[10pt]
+Họ và tên: Bùi Thị Thanh Tuyền \qquad MSSV: 24521956
+\end{center}
+
+\section{Thiết lập chung}
+
+Bài toán là dịch máy từ tiếng Anh sang tiếng Việt trên bộ dữ liệu small-PhoMT, gồm 20{,}000 cặp câu train, 2{,}000 cặp dev và 2{,}000 cặp test. Ba tệp dữ liệu được kiểm tra SHA-256 trước khi dùng. Mỗi câu được bỏ BOM, chuẩn hoá Unicode NFC, chuyển chữ thường rồi tách token theo khoảng trắng. Tôi chỉ giữ các cặp mà cả câu Anh và câu Việt dài từ 1 đến 50 token, câu đích không bị cắt cụt. Sau khi lọc còn 18{,}607 cặp train, 1{,}901 cặp dev và 1{,}786 cặp test.
+
+Mỗi ngôn ngữ có một từ điển riêng, chỉ xây từ tập train, giữ các token xuất hiện ít nhất 2 lần và tối đa 10{,}000 token. Bốn token đặc biệt \texttt{<pad>}, \texttt{<unk>}, \texttt{<bos>}, \texttt{<eos>} có id 0 đến 3 ở cả hai từ điển. Từ điển tiếng Anh có 8{,}943 token và tiếng Việt có 4{,}003 token; tiếng Việt ít hơn vì được tách theo âm tiết. Câu nguồn kết thúc bằng \texttt{<eos>}; câu đích có \texttt{<bos>} ở đầu và \texttt{<eos>} ở cuối, decoder đọc \texttt{tgt[:, :-1]} để dự đoán \texttt{tgt[:, 1:]}.
+
+Ba mô hình dùng chung một encoder: Embedding 256 chiều, dropout 0.3 và LSTM một chiều 3 lớp với hidden size 256. Encoder đọc câu nguồn bằng \texttt{pack\_padded\_sequence} để bỏ qua vị trí PAD. Đầu ra gồm trạng thái ẩn ở mọi vị trí (dùng cho attention) và cặp $(h, c)$ cuối của 3 lớp, dùng để khởi tạo decoder 3 lớp cùng kích thước. Ba mô hình chỉ khác nhau ở decoder (Bảng~\ref{tab:decoder}).
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lYYY}
+\toprule
+ & Không attention & Bahdanau & Luong \\
+\midrule
+Hàm điểm & -- & $v^\top \tanh(W_q s_{t-1} + W_k h_i)$ & $h_t^\top W h_i$ \\
+Query & -- & $s_{t-1}$, lớp trên cùng, bước trước & $h_t$, bước hiện tại \\
+Thứ tự & -- & attention trước LSTM & LSTM trước attention \\
+Đầu vào LSTM & $\mathrm{emb}(y_{t-1})$ & $[\mathrm{emb}(y_{t-1}); c_t]$ & $[\mathrm{emb}(y_{t-1}); \tilde h_{t-1}]$ \\
+Vector dự đoán & $h_t$ & $\tanh(W[h_t; c_t])$ & $\tilde h_t = \tanh(W_c[h_t; c_t])$ \\
+\bottomrule
+\end{tabularx}
+\caption{Điểm khác nhau giữa ba decoder. $c_t$ là vector ngữ cảnh, $h_i$ là trạng thái ẩn của encoder tại vị trí $i$.}
+\label{tab:decoder}
+\end{table}
+
+Với attention, vị trí PAD của câu nguồn được gán điểm $-\infty$ trước softmax nên nhận trọng số 0. Bản Luong là dạng global với hàm điểm general và input-feeding: vector $\tilde h_t$ của bước trước được nối vào đầu vào LSTM ở bước sau.
+
+Cả ba mô hình học bằng Adam với learning rate $10^{-3}$, batch size 32, tối đa 10 epoch, teacher forcing ratio 0.5, gradient clipping với norm 1.0 và seed 42. Hàm mất mát là cross-entropy bỏ qua vị trí PAD. Ba mô hình dùng cùng dữ liệu và cùng thứ tự batch. Sau mỗi epoch tôi sinh câu dịch cho toàn bộ tập dev bằng giải mã greedy (tối đa 51 bước, dừng khi gặp \texttt{<eos>}) và giữ lại trọng số có ROUGE-L dev cao nhất. Tập test chỉ được chấm một lần sau khi đã chọn xong trọng số.
+
+Độ đo chính là ROUGE-L F1 trung bình theo câu, thang 0--1, dựa trên dãy con chung dài nhất giữa câu dịch và câu tham chiếu. Tokenizer mặc định của thư viện \texttt{rouge-score} chỉ giữ ký tự a--z và 0--9 nên sẽ xoá chữ có dấu tiếng Việt; vì vậy tôi thay bằng cách tách theo khoảng trắng như phần tiền xử lý và không dùng stemming. BLEU (SacreBLEU, thang 0--100) được ghi thêm để tham khảo.
+
+Trước khi huấn luyện, tôi kiểm tra cài đặt bằng ba thí nghiệm nhỏ. Thứ nhất, thêm PAD vào câu nguồn không làm đổi logits của cả ba mô hình. Thứ hai, thêm nhãn PAD vào câu đích không làm đổi loss. Thứ ba, một mô hình Bahdanau nhỏ học trên đúng một cặp câu ``i love you'' / ``tôi yêu bạn'' sinh lại đúng câu đích và dừng bằng \texttt{<eos>}. Mô hình được huấn luyện trên Kaggle với GPU NVIDIA và PyTorch 2.11.
+
+\section{Quá trình huấn luyện}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figures/learning_curves.png}
+\caption{Loss huấn luyện trên mỗi token và ROUGE-L F1 trên tập dev theo epoch.}
+\label{fig:curves}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcccccccccc}
+\toprule
+Epoch & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 \\
+\midrule
+Không attention & .128 & .156 & .190 & .193 & .202 & .214 & .217 & .221 & .227 & .230 \\
+Bahdanau & .141 & .199 & .218 & .245 & .253 & .272 & .276 & .286 & .295 & .298 \\
+Luong & .130 & .169 & .194 & .221 & .236 & .250 & .266 & .278 & .287 & .291 \\
+\bottomrule
+\end{tabular}
+\caption{ROUGE-L F1 trên tập dev sau mỗi epoch.}
+\label{tab:epochs}
+\end{table}
+
+Loss huấn luyện của cả ba mô hình giảm đều qua 10 epoch (Hình~\ref{fig:curves}). Từ epoch 3, hai mô hình có attention giảm nhanh hơn và kết thúc thấp hơn rõ: 4.48 với Bahdanau, 4.53 với Luong, so với 4.90 của mô hình không attention. ROUGE-L dev của cả ba mô hình tăng ở mọi epoch, nên trọng số tốt nhất của cả ba đều là epoch 10 và không có dấu hiệu overfitting. Mức tăng ở epoch cuối đã nhỏ (+0.003, +0.003 và +0.004) nhưng vẫn dương, tức các mô hình chưa hội tụ hẳn và giới hạn 10 epoch đang chặn kết quả. Bahdanau dẫn đầu ở cả 10 epoch (Bảng~\ref{tab:epochs}). Luong bắt đầu gần bằng mô hình không attention (0.130 so với 0.128 ở epoch 1), sau đó tăng nhanh hơn và thu hẹp khoảng cách với Bahdanau từ 0.029 ở epoch 2 xuống 0.007 ở epoch 10.
+
+\section{Bài 1: Encoder--Decoder LSTM không attention}
+
+Mô hình có 7{,}500{,}963 tham số và cần 64.9 giây cho mỗi epoch huấn luyện. Trên tập test, mô hình đạt ROUGE-L F1 0.2346 (precision 0.2608, recall 0.2161) và BLEU 2.61. Câu dịch trung bình dài 20.7 từ trong khi câu tham chiếu dài 24.7 từ, nên recall thấp hơn precision.
+
+Bảng~\ref{tab:ex1} là ba câu mẫu, chọn trong các câu nguồn dài 6 đến 20 từ: câu có ROUGE-L cao nhất, câu ở trung vị và câu thấp nhất.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lYc}
+\toprule
+ & Câu & ROUGE-L \\
+\midrule
+EN & it was n't what i wanted to do . & \\
+REF & đó không phải là điều mà tôi muốn làm . & \\
+HYP & đó là điều tôi tôi muốn làm . & 0.778 \\
+\midrule
+EN & as if they were a reptile . & \\
+REF & như thể họ là một loài bò sát . & \\
+HYP & nếu chúng có một một . . & 0.250 \\
+\midrule
+EN & the construction began in 1837 . & \\
+REF & việc xây dựng bắt đầu năm 1873 , & \\
+HYP & những người của của đã . . & 0.000 \\
+\bottomrule
+\end{tabularx}
+\caption{Ba câu dịch mẫu của mô hình không attention.}
+\label{tab:ex1}
+\end{table}
+
+Câu có điểm cao nhất thực ra dịch sai nghĩa. Mô hình bỏ mất ``không phải'' nên câu dịch nói điều ngược lại với câu gốc, nhưng phần lớn các từ còn lại vẫn trùng thứ tự với câu tham chiếu nên ROUGE-L vẫn đạt 0.778. Đây là hạn chế của các độ đo dựa trên trùng lặp từ: thiếu một từ phủ định làm hỏng nghĩa cả câu nhưng chỉ bị trừ ít điểm.
+
+Ở câu trung vị, mô hình dịch từng chữ (``as if'' thành ``nếu'') và bỏ mất ``bò sát''. Từ ``reptile'' không xuất hiện lần nào trong tập train nên mô hình chỉ thấy \texttt{<unk>}. Câu dịch còn lặp từ (``một một'', ``. .''). Hiện tượng lặp xuất hiện ở nhiều câu, do giải mã greedy và decoder không theo dõi được mình đã dịch đến đâu trong câu nguồn.
+
+Ở câu thấp nhất, mô hình không giữ được nội dung câu nguồn mà chỉ sinh ra các từ chức năng phổ biến; ``1837'' không có trong train và ``construction'' chỉ xuất hiện 2 lần. Câu tham chiếu của câu này cũng có lỗi (``năm 1873 ,'' thay vì 1837), cho thấy dữ liệu song ngữ có nhiễu.
+
+Nguyên nhân chính là toàn bộ câu nguồn chỉ được truyền sang decoder qua cặp trạng thái cuối $(h, c)$ có kích thước cố định. Thông tin bị mất dần khi câu dài hơn: ROUGE-L giảm từ 0.337 với câu nguồn 1--10 từ xuống 0.168 với câu 31--50 từ, tức giảm một nửa (Bảng~\ref{tab:len}).
+
+\section{Bài 2: Encoder--Decoder LSTM với Bahdanau attention}
+
+Mô hình có 8{,}025{,}763 tham số, nhiều hơn Bài 1 là 524{,}800 tham số (7.0\%), và cần 103.2 giây cho mỗi epoch, chậm hơn 59\% vì mỗi bước giải mã phải tính attention trên toàn bộ câu nguồn. Trên tập test, mô hình đạt ROUGE-L F1 0.3138 (precision 0.3403, recall 0.2957) và BLEU 5.83. So với Bài 1, ROUGE-L tăng 0.079 (34\% tương đối) và BLEU tăng hơn gấp đôi.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lYc}
+\toprule
+ & Câu & ROUGE-L \\
+\midrule
+EN & ( laughter ) ( applause ) thank you . & \\
+REF & ( cười ) ( vỗ tay ) cám ơn . & \\
+HYP & ( cười ) ( vỗ tay ) cảm ơn . & 0.900 \\
+\midrule
+EN & and that 's a unique opportunity , i would say , in design . & \\
+REF & và theo tôi , đó là một cơ hội duy nhất trong thiết kế . & \\
+HYP & và đó là một công nghệ , tôi tôi nói , một công ty . & 0.333 \\
+\midrule
+EN & japan is now testing a robot cooking soba noodles at tokyo station & \\
+REF & nhật bản thử nghiệm robot nấu mỳ soba tại nhà ga tokyo & \\
+HYP & tên là ba là một một \texttt{<unk>} \texttt{<unk>} \texttt{<unk>} \texttt{<unk>} \texttt{<unk>} \texttt{<unk>} \texttt{<unk>} \texttt{<unk>} . & 0.000 \\
+\bottomrule
+\end{tabularx}
+\caption{Ba câu dịch mẫu của mô hình Bahdanau.}
+\label{tab:ex2}
+\end{table}
+
+Câu có điểm cao nhất được dịch đúng hoàn toàn (Bảng~\ref{tab:ex2}). Câu chỉ mất điểm vì câu tham chiếu viết ``cám ơn'' còn mô hình viết ``cảm ơn''; hai cách viết đều đúng chính tả. Mô hình chọn ``cảm'' vì cách viết này phổ biến hơn hẳn trong train (603 lần so với 29 lần), còn ROUGE-L so khớp chính xác từng chữ nên không nhận ra biến thể.
+
+Ở câu trung vị, cấu trúc câu được giữ đúng (``và đó là một \dots, tôi \dots nói, \dots''), nhưng các danh từ nội dung bị thay bằng từ phổ biến cùng lĩnh vực: ``opportunity'' thành ``công nghệ'', ``design'' thành ``công ty''. Câu dịch vẫn còn lặp ``tôi tôi''.
+
+Câu thấp nhất gồm toàn danh từ riêng và từ hiếm. ``Soba'' và ``noodles'' không xuất hiện trong train; ``robot'', ``cooking'' và ``tokyo'' chỉ xuất hiện 4 lần mỗi từ; ở phía đích, ``mỳ'' chỉ xuất hiện 2 lần. Ngay cả phần đầu câu cũng bị dịch sai (``japan is now'' thành ``tên là ba là'', dù ``japan'' xuất hiện 17 lần trong train), còn phần sau là một chuỗi \texttt{<unk>}. Attention không giúp được khi từ điển không biểu diễn được các từ này.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figures/attention_bahdanau.png}
+\caption{Trọng số attention Bahdanau trên ba câu mẫu. Hàng là token sinh ra, cột là token nguồn; dấu * đánh dấu từ nguồn nằm ngoài từ điển.}
+\label{fig:bahdanau}
+\end{figure}
+
+Cả ba heatmap trong Hình~\ref{fig:bahdanau} có dạng gần đường chéo. Tiếng Anh và tiếng Việt cùng trật tự chủ ngữ -- động từ -- tân ngữ nên token sinh ra thứ $t$ chú ý vào vùng tương ứng của câu nguồn. Ở câu 1, ``vỗ tay'' chú ý vào ``applause'', ``cảm ơn'' chú ý vào ``thank you'', còn \texttt{<eos>} chú ý vào dấu chấm và \texttt{<eos>} của câu nguồn. Mô hình học được sự căn chỉnh này mà không cần nhãn căn chỉnh nào.
+
+Trọng số Bahdanau khá dàn trải: mỗi hàng thường phân bố trên 2--3 token lân cận với trọng số lớn nhất khoảng 0.4--0.6. Đường chéo cũng có xu hướng lệch sớm khoảng một vị trí, chẳng hạn dấu ``('' đầu tiên chú ý vào ``laughter''. Điều này khớp với cách cài đặt: query là trạng thái của bước trước $s_{t-1}$, và vector ngữ cảnh được đưa vào LSTM trước khi sinh token. Ở câu 3, các hàng \texttt{<unk>} có attention mờ, trải đều trên ``cooking soba noodles at tokyo station'': mô hình không tìm được vị trí nguồn rõ ràng cho các từ nó không biết.
+
+\section{Bài 3: Encoder--Decoder LSTM với Luong attention}
+
+Mô hình có 7{,}959{,}971 tham số (nhiều hơn Bài 1 là 6.1\%) và cần 94.1 giây cho mỗi epoch, chậm hơn Bài 1 là 45\% nhưng nhanh hơn Bahdanau 9\%. Trên tập test, mô hình đạt ROUGE-L F1 0.3054 (precision 0.3315, recall 0.2873) và BLEU 5.52: cao hơn Bài 1 0.071 nhưng thấp hơn Bahdanau 0.008.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lYc}
+\toprule
+ & Câu & ROUGE-L \\
+\midrule
+EN & and now i do that . & \\
+REF & và bây giờ tôi làm điều đó . & \\
+HYP & và giờ tôi đã làm điều đó . & 0.875 \\
+\midrule
+EN & and so we see that violence is , in a way , behaving like a contagious disease . & \\
+REF & vậy nên chúng ta thấy rằng bạo lực , theo cách nào đó diễn ra như một bệnh dịch lây lan . & \\
+HYP & và chúng tôi thấy thấy những sự sự quan , , một cách , , như một \texttt{<unk>} \texttt{<unk>} \texttt{<unk>} . & 0.326 \\
+\midrule
+EN & japan is now testing a robot cooking soba noodles at tokyo station & \\
+REF & nhật bản thử nghiệm robot nấu mỳ soba tại nhà ga tokyo & \\
+HYP & \textquotedbl{} là giờ là một một người một \texttt{<unk>} \texttt{<unk>} \texttt{<unk>} \texttt{<unk>} \texttt{<unk>} \texttt{<unk>} . & 0.000 \\
+\bottomrule
+\end{tabularx}
+\caption{Ba câu dịch mẫu của mô hình Luong.}
+\label{tab:ex3}
+\end{table}
+
+Câu có điểm cao nhất đúng nghĩa, chỉ khác câu tham chiếu ở ``giờ'' thay cho ``bây giờ'' và từ thêm ``đã'' (Bảng~\ref{tab:ex3}). Câu trung vị dài 17 từ: phần khung ``và chúng tôi thấy \dots{} một cách \dots{} như một \dots'' đúng, nhưng câu dịch lặp từ (``thấy thấy'', ``sự sự'') và phần cuối thành chuỗi \texttt{<unk>}; ``contagious'' chỉ xuất hiện 1 lần trong train nên nằm ngoài từ điển nguồn. Câu thấp nhất trùng với câu thấp nhất của Bahdanau, nên lỗi ở đây đến từ từ vựng chứ không phải từ cơ chế attention.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figures/attention_luong.png}
+\caption{Trọng số attention Luong trên cùng ba câu đã dùng cho Bahdanau.}
+\label{fig:luong}
+\end{figure}
+
+So với Bahdanau, attention của Luong sắc hơn hẳn (Hình~\ref{fig:luong}). Nhiều hàng có trọng số 0.7--0.9 dồn vào một token, và câu 2 có đường chéo rất gọn, đi đều đến ``nói'' ứng với ``say'' và dấu chấm ứng với dấu chấm. Lý do là query là trạng thái hiện tại $h_t$, đã chứa thông tin về token vừa đọc, và hàm điểm general là tích vô hướng nên dễ cho ra phân phối nhọn.
+
+Câu 1 lại cho thấy nhược điểm của cách này. Attention bị kẹt quanh ``applause )'' trong nhiều bước liên tiếp và chỉ chú ý yếu (khoảng 0.2--0.3) vào ``thank you''. Kết quả là mô hình sinh lặp ``( vỗ tay ) ( vỗ tay )'' và bỏ sót ``cám ơn'', đạt ROUGE-L 0.636 so với 0.900 của Bahdanau trên cùng câu. Đây là lỗi lặp và dịch thiếu thường gặp khi attention không có cơ chế ghi nhớ vị trí đã dịch (coverage); input-feeding chưa đủ để ngăn lỗi này.
+
+\section{So sánh ba mô hình}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lccccc}
+\toprule
+Mô hình & \shortstack{ROUGE-L\\dev} & \shortstack{ROUGE-L\\test} & \shortstack{BLEU\\test} & Số tham số & Giây/epoch \\
+\midrule
+Bài 1. Không attention & 0.2298 & 0.2346 & 2.61 & 7{,}500{,}963 & 64.9 \\
+Bài 2. Bahdanau & \textbf{0.2975} & \textbf{0.3138} & \textbf{5.83} & 8{,}025{,}763 & 103.2 \\
+Bài 3. Luong & 0.2905 & 0.3054 & 5.52 & 7{,}959{,}971 & 94.1 \\
+\bottomrule
+\end{tabular}
+\caption{Kết quả tổng hợp. ROUGE-L dev và test lấy từ trọng số tốt nhất (epoch 10 với cả ba mô hình); thời gian mỗi epoch chỉ tính phần huấn luyện.}
+\label{tab:summary}
+\end{table}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lccccc}
+\toprule
+\shortstack{Độ dài\\câu nguồn} & Số câu & \shortstack{Không\\attention} & Bahdanau & Luong & \shortstack{Bahdanau\\so với Bài 1} \\
+\midrule
+1--10 & 318 & 0.337 & 0.406 & 0.406 & +0.069 (+20\%) \\
+11--20 & 688 & 0.242 & 0.322 & 0.314 & +0.081 (+33\%) \\
+21--30 & 531 & 0.195 & 0.274 & 0.264 & +0.079 (+41\%) \\
+31--50 & 249 & 0.168 & 0.257 & 0.242 & +0.088 (+52\%) \\
+\bottomrule
+\end{tabular}
+\caption{ROUGE-L F1 trên tập test theo độ dài câu nguồn.}
+\label{tab:len}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\textwidth]{figures/rougeL_by_length.png}
+\caption{ROUGE-L F1 trên tập test theo độ dài câu nguồn.}
+\label{fig:len}
+\end{figure}
+
+Hai mô hình có attention vượt rõ mô hình không attention trên mọi chỉ số (Bảng~\ref{tab:summary}): ROUGE-L test tăng 0.079 với Bahdanau và 0.071 với Luong, BLEU tăng hơn gấp đôi. Số tham số chỉ tăng 6--7\%, nên phần cải thiện đến từ việc decoder được truy cập lại toàn bộ câu nguồn ở mỗi bước, chứ không phải do mô hình lớn hơn. Bảng~\ref{tab:len} và Hình~\ref{fig:len} củng cố điều này. Cả ba mô hình đều kém dần khi câu dài hơn, nhưng mô hình không attention giảm mạnh nhất (mất 50\% từ nhóm 1--10 từ đến nhóm 31--50 từ, so với 37\% của Bahdanau), và mức cải thiện tương đối của attention tăng từ 20\% lên 52\% theo độ dài câu. Đây chính là vấn đề Bahdanau và cộng sự nêu ra: nén cả câu dài vào một vector cố định làm mất thông tin.
+
+Bahdanau tốt hơn Luong một chút: 0.3138 so với 0.3054 trên test và 0.2975 so với 0.2905 trên dev. Với câu ngắn đến 10 từ, hai mô hình bằng nhau (0.406); Bahdanau nhỉnh hơn ở các nhóm câu dài hơn, rõ nhất ở nhóm 31--50 từ (chênh 0.015). Bahdanau cũng học nhanh hơn ngay từ đầu (0.199 so với 0.169 ở epoch 2). Một cách giải thích hợp lý là hàm điểm cộng, nhờ có lớp $\tanh$ và tham số $v$, linh hoạt hơn tích vô hướng general khi trạng thái ẩn chưa được huấn luyện tốt. Phân phối dàn trải hơn cũng giúp Bahdanau ít bị kẹt ở một vị trí, như đã thấy ở câu 1 trong heatmap của Luong. Đổi lại, Luong rẻ hơn: ít tham số hơn và nhanh hơn 9\% mỗi epoch, vì hàm điểm general chỉ cần một phép nhân ma trận theo batch, không cần tính $\tanh$ trên mọi cặp query và key.
+
+Chênh lệch giữa Bahdanau và Luong nhỏ (0.008 ROUGE-L), mỗi mô hình chỉ chạy với một seed, và cả hai vẫn đang tăng ở epoch 10. Vì vậy kết luận Bahdanau tốt hơn Luong chỉ đúng với cấu hình này; nếu huấn luyện lâu hơn, thứ hạng có thể thay đổi. Ngược lại, khoảng cách giữa mô hình có attention và không attention (0.07--0.08) lớn gấp khoảng 10 lần và ổn định trên mọi nhóm độ dài.
+
+\section{Kết luận}
+
+Mô hình Encoder--Decoder với Bahdanau attention cho kết quả tốt nhất với ROUGE-L test 0.3138, tiếp theo là Luong (0.3054) và mô hình không attention (0.2346). Attention là thành phần mang lại cải thiện lớn nhất, đặc biệt với câu dài, và heatmap cho thấy mô hình học được sự căn chỉnh gần đường chéo giữa câu Anh và câu Việt mà không cần nhãn căn chỉnh.
+
+Lỗi còn lại thuộc ba nhóm chính: từ hiếm và danh từ riêng bị thay bằng \texttt{<unk>}; lặp từ và dịch thiếu do giải mã greedy và không có cơ chế coverage; và thay từ nội dung bằng từ phổ biến. ROUGE-L cũng có hạn chế: độ đo này phạt biến thể chính tả đúng (``cảm ơn'' và ``cám ơn'') nhưng ít phạt lỗi sai nghĩa (mất phủ định).
+
+Kết quả có thể cải thiện bằng cách huấn luyện thêm epoch, vì cả ba mô hình chưa hội tụ. Ngoài ra có thể dùng subword (BPE hoặc SentencePiece) để giảm \texttt{<unk>}, beam search kèm phạt lặp khi giải mã, encoder hai chiều như trong bài báo gốc của Bahdanau, và cơ chế coverage để giảm lặp và dịch thiếu.
+
+\section*{Tài liệu tham khảo}
+
+\begin{enumerate}
+\item D. Bahdanau, K. Cho, Y. Bengio. Neural Machine Translation by Jointly Learning to Align and Translate. ICLR 2015. \url{https://arxiv.org/abs/1409.0473}
+\item M.-T. Luong, H. Pham, C. D. Manning. Effective Approaches to Attention-based Neural Machine Translation. EMNLP 2015. \url{https://arxiv.org/abs/1508.04025}
+\item L. Doan, L. T. Nguyen, N. L. Tran, T. Hoang, D. Q. Nguyen. PhoMT: A High-Quality and Large-Scale Benchmark Dataset for Vietnamese-English Machine Translation. EMNLP 2021. \url{https://github.com/VinAIResearch/PhoMT}
+\item C.-Y. Lin. ROUGE: A Package for Automatic Evaluation of Summaries. ACL Workshop 2004.
+\end{enumerate}
+
+\end{document}

@@ -2,3 +2,7 @@ __pycache__/
 *.pt
 cache/
 VinaFood21/
+data/
+artifacts/
+*.aux
+*.log
